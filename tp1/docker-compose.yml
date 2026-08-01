@@ -1,0 +1,9 @@
+services:
+  monitor:
+    build: .
+    container_name: tp1-monitor
+    tty: true
+    stdin_open: true
+    volumes:
+      - .:/app
+    command: python -m src.main
