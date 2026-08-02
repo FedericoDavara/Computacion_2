@@ -6,7 +6,6 @@ from datetime import datetime
 from multiprocessing import Manager, Process, Queue, Value
 
 from src.recolector import Recolector
-from src.agregador import Agregador
 from src.analizadores.resumen import analizador_resumen
 from src.analizadores.memoria import analizador_memoria
 from src.analizadores.fds import analizador_fds
@@ -25,8 +24,21 @@ class ProcessMonitor:
         self.processes = []
         self.running_flag = Value('b', True)
         self.signal_manager = SignalManager(self.running_flag)
-        
-        # Queues para cada analizador
+
+        self.interval_defaults = {
+            'resumen': 2.0,
+            'memoria': 3.0,
+            'fds': 5.0,
+            'threads': 2.0,
+            'senales': 10.0,
+            'scheduling': 10.0,
+            'sistema': 2.0,
+        }
+        self.interval_values = {
+            name: Value('d', val)
+            for name, val in self.interval_defaults.items()
+        }
+
         self.queues = {
             'resumen': Queue(),
             'memoria': Queue(),
@@ -44,13 +56,11 @@ class ProcessMonitor:
 
     def _spawn_workers(self):
         """Inicia recolector y 7 analizadores."""
-        # Recolector
         recolector = Recolector(self.queues)
         p = Process(target=recolector.run, args=(self.running_flag,), daemon=True)
         p.start()
         self.processes.append(p)
-        
-        # Analizadores
+
         analyzers = [
             ('resumen', analizador_resumen),
             ('memoria', analizador_memoria),
@@ -59,20 +69,19 @@ class ProcessMonitor:
             ('senales', analizador_senales),
             ('scheduling', analizador_scheduling),
         ]
-        
+
         for name, analyzer_func in analyzers:
             p = Process(
                 target=analyzer_func,
-                args=(self.queues[name], self.shared_state, self.running_flag),
+                args=(self.queues[name], self.shared_state, self.running_flag, self.interval_values[name]),
                 daemon=True
             )
             p.start()
             self.processes.append(p)
-        
-        # Analizador de sistema (sin queue)
+
         p = Process(
             target=analizador_sistema,
-            args=(None, self.shared_state, self.running_flag),
+            args=(None, self.shared_state, self.running_flag, self.interval_values['sistema']),
             daemon=True
         )
         p.start()
@@ -80,26 +89,24 @@ class ProcessMonitor:
 
     def _run_tui(self):
         """Ejecuta la interfaz de texto."""
-        tui = TUI(self.shared_state, self.signal_manager)
+        tui = TUI(self.shared_state, self.signal_manager, self.interval_values)
         try:
             curses.wrapper(tui.run)
-        except:
+        except Exception:
             pass
 
     def _cleanup(self):
         """Limpia procesos al salir."""
         self.running_flag.value = False
         time.sleep(0.5)
-        
-        # Guardar dump si se pidió
+
         if self.signal_manager.dump_counter.value > 0:
             self._dump_snapshot()
-        
-        # Terminar procesos
+
         for p in self.processes:
             if p.is_alive():
                 p.terminate()
-        
+
         for p in self.processes:
             p.join(timeout=1)
 
@@ -107,7 +114,7 @@ class ProcessMonitor:
         """Guarda snapshot a JSON."""
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         filename = f"dump_{timestamp}.json"
-        
+
         dump_data = dict(self.shared_state)
         with open(filename, 'w') as f:
             json.dump(dump_data, f, indent=2, default=str)
